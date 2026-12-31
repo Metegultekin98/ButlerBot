@@ -4,9 +4,9 @@ const Discord = require('discord.js');
 const client = new Discord.Client();
 const DisTube = require('distube');
 const StreamLinks = require('./streamlinks.json');
-const Authorization = require('./auth.js');
 const FileSystem = require('fs');
-const { link } = require('ffmpeg-static');
+const { spawn } = require('child_process');
+const ffmpeg = require('ffmpeg-static');
 const config = {prefix: "<", token: process.env.token || "dc token here"};
 
 const distube = new DisTube(client, { searchSongs: 0, emitNewSongOnly: true});
@@ -20,7 +20,7 @@ client.on('ready', () => {
 function AddStream(testResult, url, name, message) {
     if(testResult === "success") {
         StreamLinks[name] = url;
-        FileSystem.writeFile('./streamLinks.json', JSON.stringify(StreamLinks), err => { });
+        FileSystem.writeFile('./streamlinks.json', JSON.stringify(StreamLinks), err => { });
         message.channel.send(`Added '${url}' to your stream collection as '${name}', master.`);
     }
     else {
@@ -28,31 +28,20 @@ function AddStream(testResult, url, name, message) {
     }
 }
 
-async function LinkTest(url, message, func, param) {
-    const testServer = client.guilds.get(Authorization.getTestServerId);
-    const testVC = client.channels.get(Authorization.getTestId);
-    if (testServer.me.channel === testVC) {
-        return message.send("There is already a test happening. Please try again later, master.");
+function LinkTest(url, message, func, param) {
+    if (!/^https?:\/\//.test(url)) {
+        return func("fail", url, param, message);
     }
-    var connection = await testVC.join()
-    var isSuccess = false;
-    const dispatcher = connection.playArbitraryInput(url);
-    dispatcher.on('speaking', val => {
-        if (val === true) {
-            func("success", url, param, message);
-            isSuccess = true;
-            testVC.leave()
-        }
-    });
-    dispatcher.on('end', () => {
-        if (isSuccess === false) {
-            func("fail", url, param, message);
-            testVC.leave()
-        }
-    });
+    const test = spawn(ffmpeg, ['-t', '1', '-i', url, '-f', 'null', '-'], { stdio: 'ignore', timeout: 15000 });
+    test.on('close', code => func(code === 0 ? "success" : "fail", url, param, message));
 }
 
-client.on("message", async (message) => {
+function ReportError(message, error) {
+    console.error(error);
+    message.channel.send("I'm afraid I can't do that right now, master.");
+}
+
+async function HandleMessage(message) {
     if (message.author.bot) 
         return;
     if (!message.content.startsWith(config.prefix)) 
@@ -70,7 +59,8 @@ client.on("message", async (message) => {
 
     if (command == "stop") {
         message.member.voice.channel.leave(message);
-        distube.stop(message);
+        if (distube.getQueue(message))
+            distube.stop(message);
         message.channel.send("I stopped the music, master.");
     }
 
@@ -112,17 +102,18 @@ client.on("message", async (message) => {
     }
     
     if(command == "add") {
-        if(typeof args[2] === 'undefined' || typeof link === 'undefined') {
+        const [link, name] = args;
+        if(typeof name === 'undefined') {
             return message.channel.send("Please provide both a link and a name to add to your radio collection, master");
         }
         if (Object.values(StreamLinks).includes(link)) {
             return message.channel.send(`This link already exists under your radio collection with name '${Object.keys(StreamLinks).find(key => StreamLinks[key] === link)}', master.`);
         }
-        if (typeof StreamLinks[args[2]] !== 'undefined') {
+        if (typeof StreamLinks[name] !== 'undefined') {
             return message.channel.send("Provided name already has a link that is saved in your collection, master.")
         }
         message.channel.send("Validating the stream link. Just a minute, master...").then(message => {
-            LinkTest(link, message, AddStream, args[2]);
+            LinkTest(link, message, AddStream, name);
         })
     }
     if(command == "radio") {
@@ -162,11 +153,20 @@ client.on("message", async (message) => {
             message.reply('You need to join a voice channel, master.');
         }
     }
+}
+
+client.on("message", (message) => {
+    HandleMessage(message).catch(error => ReportError(message, error));
 });
 
 const status = (queue) => `Volume: \`${queue.volume}%\` | Loop: \`${queue.repeatMode ? queue.repeatMode == 2 ? "All Queue" : "This Song" : "Off"}\` | Autoplay: \`${queue.autoplay ? "On" : "Off"}\``;
 
 distube
+    .on("error", ReportError)
+    .on("initQueue", (queue) => {
+        queue.volume = 100;
+        queue.autoplay = false;
+    })
     .on("playSong", (message, queue, song) =>  message.channel.send(
         `Playing \`${song.name}\` - \`${song.formattedDuration}\`, master.\n${status(queue)}`
     ))
@@ -180,4 +180,5 @@ distube
         `Added \`${playlist.name}\` playlist (${playlist.songs.length} songs) to queue, master.\n${status(queue)}`
     ));
 
+process.on("unhandledRejection", console.error);
 client.login(config.token);
