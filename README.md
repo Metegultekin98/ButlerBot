@@ -1,6 +1,6 @@
 # Butler Bot
 
-A Discord music bot that answers like a butler. It was my graduation thesis project in 2022, built with Node.js, discord.js 12, DisTube and FFmpeg.
+A Discord music bot that answers like a butler. It was my graduation thesis project in 2021, built with Node.js, discord.js 12, DisTube and FFmpeg.
 
 ## Run it
 
